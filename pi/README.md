@@ -1,15 +1,17 @@
 # Pi recorder (Muse S Athena)
 
-Files here run on the **Pi**, not on the server. The Pi records the Muse S Athena
-over Bluetooth with [OpenMuse](https://github.com/DominiqueMakowski/OpenMuse),
-decodes each segment to a clean CSV, and serves those CSVs to the analysis server
-over SMB.
+Files here run on the **Pi**. The Pi records the Muse S Athena over Bluetooth with
+[OpenMuse](https://github.com/DominiqueMakowski/OpenMuse), decodes each segment to a
+clean CSV in `~/recordings/`, and — on the same Pi — runs the analysis + dashboard
+(`muse-analysis.service`; setup in the [top-level README](../README.md#quick-start-on-the-pi)).
+The recordings are also shared over SMB, in case you'd rather analyze on another machine.
 
 | File | Purpose |
 |---|---|
 | **`install.sh`** | **Start here.** Menu-driven: asks which Bluetooth radio to use, then sets up venv + OpenMuse, recorder, status page, Samba share, and verifies it |
 | `muse_athena_record.py` / `muse-athena-record.service` / `install-athena.sh` | The recorder (OpenMuse capture → decode → CSV) and its systemd unit |
 | `muse_status.py` / `install-status.sh` | Live status page (see below) |
+| `muse-analysis.service` | systemd unit for the analysis + dashboard (port 842), capped so the recorder always wins |
 
 ## Installing on a fresh Pi
 
@@ -93,7 +95,7 @@ samples only exist after a Python decode step. `muse_athena_record.py` does both
   next pass, so a stranded segment is never lost silently.
 
 Each segment lands as `~/recordings/overnight_YYYYMMDD_HHMMSS.csv`
-(`timestamps,TP9,AF7,AF8,TP10`, µV, unix-epoch seconds) — exactly what the server
+(`timestamps,TP9,AF7,AF8,TP10`, µV, unix-epoch seconds) — exactly what the analysis
 expects.
 
 ## Preset = sensor set AND power draw (the whole game for overnight)
@@ -144,11 +146,14 @@ preset is used). Streams over Server-Sent Events, standard library only.
   recorder is the valuable thing and must always win a contest for resources.
 - Reachable even when the recorder is down, which is exactly when you want to look.
 
-## Afterwards, on the server
+## Afterwards: the dashboard
 
-Point the mount at the Pi and restart the container:
+Install the analysis on this same Pi — see the
+[top-level README](../README.md#quick-start-on-the-pi). It reads `~/recordings/` directly.
+
+Only if you run the analysis on a separate Docker host instead, point its mount at the Pi:
 
 ```bash
-PI_HOST=<pi-ip> bash install-mount.sh      # run on the server
+PI_HOST=<pi-ip> bash install-mount.sh      # run on that host
 docker compose up -d --force-recreate
 ```

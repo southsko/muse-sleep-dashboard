@@ -6,7 +6,7 @@
 #   3. On the Pi:   bash install.sh
 #
 # Provisions the venv + OpenMuse, the recorder, the live status page, and the
-# Samba share the analysis server reads from — then verifies it. Interactive: it
+# Samba share (for analyzing on another machine) — then verifies it. Interactive: it
 # asks which Bluetooth radio to use (USB dongle or onboard), the headband MAC,
 # and the Samba password, then goes down the line and sets everything up.
 #
@@ -136,7 +136,7 @@ fi
 # analysis host already stores means its mount config needs no changes.
 SMB_PASSWORD="${SMB_PASSWORD:-}"
 if [[ -z "${SMB_PASSWORD}" ]]; then
-    echo "   Samba password for '${USER_NAME}' (the analysis host mounts the share with this)."
+    echo "   Samba password for '${USER_NAME}' (used only if another machine mounts the share)."
     read -rsp "   password: " SMB_PASSWORD; echo
     read -rsp "   again:    " SMB_PASSWORD2; echo
     [[ "${SMB_PASSWORD}" == "${SMB_PASSWORD2}" ]] || die "passwords do not match"
@@ -263,9 +263,7 @@ cat <<NEXT
    Recordings    ${OUTDIR}
    SMB share     //$(hostname).local/recordings  (user ${USER_NAME})
 
-   On the analysis host, point the mount at this Pi and restart the container:
-
-     PI_HOST=${IP} bash install-mount.sh
-     docker compose up -d --force-recreate
+   Next: install the analysis + dashboard on this Pi (top-level README,
+   "Quick start (on the Pi)"); it reads ${OUTDIR} directly.
 
 NEXT

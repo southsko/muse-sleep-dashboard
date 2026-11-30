@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-11-29
+
+### Docs: it all runs on the Pi now
+The README still described a two-machine setup (Pi records, Unraid/Docker server
+analyzes). Since 2026-10-02 the analysis and dashboard run natively on the Pi.
+- README: one-Pi quick start (venv from piwheels, `pi/muse-analysis.service`), Pi
+  paths, a config table, native "by hand" commands. Docker/Unraid moved to an optional
+  "Running on a separate server" section.
+- `pi/README.md` and `install.sh`'s closing message point at the on-Pi analysis setup
+  instead of an Unraid mount; Samba is described as optional.
+
 ## 2026-10-03
 
 ### The ~80 s hole at every hourly seam — actually fixed this time

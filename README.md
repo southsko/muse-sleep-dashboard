@@ -3,76 +3,89 @@
 Turn overnight [Muse S Athena](https://choosemuse.com/) EEG recordings into sleep staging
 and a browsable web dashboard, self-hosted on your LAN.
 
-Two machines:
+**Everything runs on one Raspberry Pi** (tested on a Pi 5, 64-bit Raspberry Pi OS):
 
-- A **Raspberry Pi** wears the recording job: it records the headband over Bluetooth
-  (via [OpenMuse](https://github.com/DominiqueMakowski/OpenMuse)) and serves the raw
-  recordings over SMB. See [`pi/`](pi/).
-- A **server** (built for Unraid + Docker, but any Docker host works) mounts that share,
-  runs the analysis, and serves the dashboard.
+- **Recorder** — records the headband over Bluetooth with
+  [OpenMuse](https://github.com/DominiqueMakowski/OpenMuse) and writes hourly CSVs to
+  `~/recordings/`. See [`pi/`](pi/).
+- **Live status page** — `http://<pi>:8080/`, reads the recorder's file (no second
+  Bluetooth link).
+- **Analysis + dashboard** (this directory) — YASA sleep staging each morning, dashboard
+  at `http://<pi>:842/`.
 
-Open **http://your-server:842/** to see last night — not a folder of PNGs.
-
-This repo is the analysis + dashboard half. Nothing here touches Bluetooth.
+No separate server or Docker is needed. A Docker image is still included if you'd rather
+run the analysis on another machine (see [Running on a separate server](#running-on-a-separate-server-docker)).
 
 ---
 
-## Quick start
+## Quick start (on the Pi)
 
-```bash
-cd /mnt/user/appdata/muse-analysis
-docker compose build          # smoke test runs here; green build == working pipeline
-docker compose up -d
-docker logs -f muse-analysis
-```
+1. Set up the recorder first: copy [`pi/`](pi/) to the Pi and run `bash install.sh` there.
+2. Install the analysis stack in its own venv. Every package has a prebuilt aarch64 wheel
+   on [piwheels](https://www.piwheels.org/), so nothing compiles:
 
-Then browse to `http://<your-server>:842/`.
+   ```bash
+   python3 -m venv ~/muse-analysis-env
+   ~/muse-analysis-env/bin/pip install --extra-index-url https://www.piwheels.org/simple \
+       -r requirements.txt
+   ```
+
+3. Copy the code and enable the service:
+
+   ```bash
+   mkdir -p ~/muse-analysis ~/eeg-output
+   cp -r analyze.py app.py db.py charts.py report.py entrypoint.sh templates ~/muse-analysis/
+   sudo cp pi/muse-analysis.service /etc/systemd/system/
+   sudo systemctl daemon-reload && sudo systemctl enable --now muse-analysis
+   journalctl -u muse-analysis -f
+   ```
+
+`pi/muse-analysis.service` assumes user `joey` and `TZ=America/Los_Angeles` — edit `User`,
+`Group`, the `/home/joey` paths and `TZ` for your setup.
+
+Then browse to `http://<pi>:842/`.
+
+### The recorder always wins
+
+The Pi is also holding the Bluetooth link all night, so the analysis service is capped:
+`Nice=15`, 2 of 4 cores (`CPUQuota=200%`), `MemoryMax=2800M`, low IO weight and a high OOM
+score. One night stages in about 20–40 s; reprocessing every night takes ~15 min.
 
 ## Layout
 
-| | Host | Container |
-|---|---|---|
-| Recordings (read-only) | `/mnt/user/data/eeg/recordings/` | `/data/recordings` |
-| Results + database | `/mnt/user/data/eeg/output/` | `/data/output` |
-| Dashboard | port `842` | `842` |
+| | Path on the Pi |
+|---|---|
+| Recordings (written by the recorder) | `~/recordings/overnight_*.csv` |
+| Raw Bluetooth captures (for re-decoding) | `~/recordings/raw/*.txt` |
+| Code | `~/muse-analysis/` |
+| Results + database | `~/eeg-output/` |
+| Dashboard | port `842` |
 
 ```
-output/
+eeg-output/
 ├── sleep.db          # SQLite; the dashboard reads this
 ├── good/             # scored nights: .edf, _hypnogram.png, _proba.png,
 │                     #   _bandpower.png, _stats.json, _stats.txt
-└── failed/           # unusable nights — EDF still kept for inspection
+├── failed/           # unusable nights — EDF still kept for inspection
+└── raw/              # copies of the source CSVs
 ```
 
-Outputs never go next to the source CSVs: the source is a read-only mount of the Pi's
-Samba share, and writing EDFs back would land them on the Pi's SD card. Source recordings
-are never moved, renamed or deleted — the Pi's recorder owns that directory.
+Source recordings are never moved, renamed or deleted — the recorder owns that directory.
 
 ---
 
-## Getting recordings onto the server
+## Configuration
 
-Currently **the server pulls**: the Pi's `recordings` share (`//PI_ADDRESS/recordings`) is
-mounted read-only. A hand-made mount does not survive a reboot — Unraid rebuilds its
-rootfs from RAM each boot. To persist it:
+Settings are environment variables in `pi/muse-analysis.service` (or `docker-compose.yml`).
 
-```bash
-bash /mnt/user/appdata/muse-analysis/install-mount.sh
-```
-
-That prompts for the SMB credentials, stores them root-only on the flash drive, installs a
-mount helper that waits for the array, and wires it into `/boot/config/go` (backing up the
-existing file first). It is idempotent.
-
-**To switch to Pi-push later** (rsync from the Pi each morning), change only the recordings
-volume line in `docker-compose.yml` to point at the local destination. Everything else is
-path-agnostic.
-
----
-
-## Modes
-
-Set `MODE` in `docker-compose.yml`.
+| Variable | Default | Meaning |
+|---|---|---|
+| `MODE` | `cron` | see below |
+| `RUN_AT` | `09:00` | local time of the daily batch |
+| `RUN_ON_START` | `1` | also run once when the service starts |
+| `RESCAN_HOURS` | `1` | re-scan during the day so a night is complete soon after its last segment |
+| `N3_WEIGHT` | `3.0` | multiplies the N3 probability before picking a stage; `1.0` = plain YASA |
+| `TZ` | — | **matters**: decides the run time and which calendar night a recording is filed under |
 
 | Mode | Behavior |
 |---|---|
@@ -81,24 +94,22 @@ Set `MODE` in `docker-compose.yml`.
 | `web` | Dashboard only, no scheduler. |
 | `watch` | Poll `INPUT_DIR` every `WATCH_INTERVAL`s; a file is only processed once its size has held steady for a full interval, so a half-copied CSV is never analyzed. |
 
-The scheduler is a loop in `entrypoint.sh`, not a cron daemon, so all output reaches
-`docker logs`. A cron daemon would swallow it.
-
-**`TZ` matters** — it sets both the nightly run time and which calendar night a recording
-is filed under. Set TZ in docker-compose.yml to your own timezone.
+The scheduler is a loop in `entrypoint.sh`, not a cron daemon, so all output reaches the
+journal (or `docker logs`).
 
 ### By hand
 
 ```bash
-docker compose run --rm -e MODE=once muse-analysis            # one batch
-docker compose run --rm -e MODE=once muse-analysis --force    # reprocess everything
-docker compose run --rm muse-analysis python /app/analyze.py \
-  /data/recordings/some_night.csv -o /data/output              # a single file
+PY=~/muse-analysis-env/bin/python
+$PY ~/muse-analysis/analyze.py ~/recordings -o ~/eeg-output            # one batch
+$PY ~/muse-analysis/analyze.py ~/recordings -o ~/eeg-output --force    # reprocess everything
+$PY ~/muse-analysis/analyze.py ~/recordings/some_night.csv -o ~/eeg-output   # one file
 ```
 
 Processed recordings are skipped. Skip detection keys off `schema_version` in each
 `_stats.json`, so bumping `SCHEMA_VERSION` in `analyze.py` invalidates old results and they
-reprocess automatically without `--force`.
+reprocess automatically without `--force`. Files modified in the last 10 minutes are left
+for the next pass (`STABLE_MINUTES=0` to override).
 
 ---
 
@@ -157,8 +168,8 @@ as worn. `SME` is the metric least affected by that.
   baseline deltas, per-electrode quality, EDF/CSV download, prev/next navigation.
 - **Nights** — sortable table; failed nights are flagged inline, never hidden.
 
-Charts are **server-rendered inline SVG** — no CDN, no JS build step, nothing fetched at
-runtime, so it works with the LAN offline. Baselines need ≥3 prior nights and say
+Overview and trend charts are inline SVG; night-detail charts are PNGs the analyzer bakes.
+No CDN, no JS build step, nothing fetched at runtime, so it works with the LAN offline. Baselines need ≥3 prior nights and say
 "no baseline" until then; windows with <3 nights say so rather than drawing a confident
 trend line.
 
@@ -170,17 +181,31 @@ a sleep result.
 
 ## Dependencies
 
-Everything is baked into the image — Unraid does not persist `pip install` across reboots,
-and nothing is fetched at runtime. yasa's classifiers ship inside the wheel
-(`yasa/classifiers/*.joblib`, loaded from local disk), so staging needs no network.
+`requirements.txt` holds top-level pins. On the Pi they install from piwheels as prebuilt
+wheels. yasa's classifiers ship inside the wheel (`yasa/classifiers/*.joblib`, loaded from
+local disk), so staging needs no network.
 
-`requirements.txt` holds top-level pins; `requirements.lock` is the full frozen tree and is
-what the image actually installs. To re-freeze after changing a pin:
+## Running on a separate server (Docker)
+
+If you'd rather keep the analysis off the Pi, the same code builds a container. The Pi's
+`install.sh` already shares `~/recordings` over Samba; the container mounts that share
+read-only.
+
+```bash
+docker compose build          # smoke test runs here; green build == working pipeline
+docker compose up -d
+docker logs -f muse-analysis
+```
+
+On Unraid, `install-mount.sh` makes that share mount survive reboots (Unraid rebuilds its
+rootfs from RAM each boot). The image installs `requirements.lock`, the full frozen tree:
 
 ```bash
 docker compose run --rm --entrypoint pip muse-analysis freeze > requirements.lock
 docker compose build
 ```
+
+Don't run the analysis on both machines at once — each keeps its own database.
 
 ### The build-time smoke test
 
@@ -205,4 +230,4 @@ tuned against them.**
 - sklearn logs an `InconsistentVersionWarning` for yasa's pickled `LabelEncoder`. It is
   benign: probability columns decode as `WAKE, N1, N2, N3, REM` in the correct order.
 - `report.py` still writes a static `output/index.html`. The dashboard supersedes it; it
-  remains only as a no-server fallback.
+  remains only as a fallback when the dashboard isn't running.
